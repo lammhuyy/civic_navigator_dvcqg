@@ -1,0 +1,25 @@
+{
+  "manifest_version": 3,
+  "name": "Civic Navigator (DVCQG)",
+  "version": "0.1.0",
+  "description": "AI trợ lý hướng dẫn thủ tục trên dichvucong.gov.vn (instruction-only)",
+  "action": {
+    "default_title": "Civic Navigator"
+  },
+  "permissions": ["sidePanel", "tabs", "scripting"],
+  "host_permissions": ["*://dichvucong.gov.vn/*"],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "side_panel": {
+    "default_path": "panel.html"
+  },
+  "content_scripts": [
+    {
+      "matches": ["*://dichvucong.gov.vn/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}
