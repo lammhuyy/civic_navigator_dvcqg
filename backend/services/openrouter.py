@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import AsyncIterator
+from typing import Any
 
 import httpx
 
@@ -41,6 +42,40 @@ async def call_llm(messages: list[dict], stream: bool = False) -> str:
         resp.raise_for_status()
         data = resp.json()
         return data["choices"][0]["message"]["content"]
+    except Exception as e:  # noqa: BLE001
+        raise OpenRouterError(str(e)) from e
+
+
+async def stream_llm_tokens(messages: list[dict]) -> AsyncIterator[str]:
+    payload: dict[str, Any] = {
+        "model": CONFIG.openrouter_model,
+        "messages": messages,
+        "max_tokens": 2000,
+        "temperature": 0.2,
+        "stream": True,
+    }
+    try:
+        async with httpx.AsyncClient(timeout=60.0) as client:
+            async with client.stream(
+                "POST",
+                f"{CONFIG.openrouter_base_url}/chat/completions",
+                headers=_headers(),
+                json=payload,
+            ) as resp:
+                resp.raise_for_status()
+                async for line in resp.aiter_lines():
+                    if not line or not line.startswith("data:"):
+                        continue
+                    data = line.removeprefix("data:").strip()
+                    if data == "[DONE]":
+                        break
+                    try:
+                        chunk = json.loads(data)
+                        token = chunk["choices"][0]["delta"].get("content", "")
+                        if token:
+                            yield token
+                    except Exception:
+                        continue
     except Exception as e:  # noqa: BLE001
         raise OpenRouterError(str(e)) from e
 

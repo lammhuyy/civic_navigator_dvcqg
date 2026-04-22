@@ -6,6 +6,9 @@ def default_page_analysis() -> dict:
     return {
         "page_identified": "Không xác định",
         "current_url_visible": None,
+        # Unknown by default. Vision may set to true/false.
+        "step_completed": None,
+        "completion_reason": "",
         "target_element": {
             "description": "",
             "visible": False,

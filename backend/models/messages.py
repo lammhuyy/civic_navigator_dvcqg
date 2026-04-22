@@ -22,6 +22,9 @@ class ScreenshotMessage(BaseModel):
     data: str
     width: int
     height: int
+    image_width: int | None = None
+    image_height: int | None = None
+    device_pixel_ratio: float | None = None
     url: str
     timestamp: int | None = None
 
@@ -30,17 +33,24 @@ class UserDoneMessage(BaseModel):
     type: Literal["user_done"]
 
 
-ClientMessage = SessionInitMessage | UserMessage | ScreenshotMessage | UserDoneMessage
+class UserCantFindMessage(BaseModel):
+    type: Literal["user_cant_find"]
+    text: str | None = None
+
+
+ClientMessage = SessionInitMessage | UserMessage | ScreenshotMessage | UserDoneMessage | UserCantFindMessage
 
 
 # Backend -> Frontend
 class AgentTokenMessage(BaseModel):
     type: Literal["agent_token"]
     token: str
+    message_id: str | None = None
 
 
 class AgentMessageEnd(BaseModel):
     type: Literal["agent_message_end"]
+    message_id: str | None = None
 
 
 class SystemStatusMessage(BaseModel):

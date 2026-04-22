@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 
 type WsStatus = "disconnected" | "connecting" | "connected"
 
@@ -37,7 +37,9 @@ export function useWebSocket(opts: {
 
       ws.onmessage = (ev) => {
         try {
-          onMessageRef.current(JSON.parse(ev.data))
+          const ret = onMessageRef.current(JSON.parse(ev.data))
+          // onMessage is allowed to be async; avoid unhandled rejections.
+          if (ret && typeof (ret as any).then === "function") (ret as Promise<any>).catch(() => {})
         } catch {
           // ignore
         }
@@ -65,11 +67,11 @@ export function useWebSocket(opts: {
     }
   }, [url])
 
-  const sendJson = (data: any) => {
+  const sendJson = useCallback((data: any) => {
     const ws = wsRef.current
     if (!ws || ws.readyState !== WebSocket.OPEN) return
     ws.send(JSON.stringify(data))
-  }
+  }, [])
 
   return { status, sendJson }
 }

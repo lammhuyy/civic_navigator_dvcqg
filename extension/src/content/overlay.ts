@@ -70,8 +70,9 @@ export function injectOverlay(msg: InjectOverlayMessage): void {
 
   if (!rect && msg.bbox) {
     rect = {
-      x: msg.bbox.x - window.scrollX,
-      y: msg.bbox.y - window.scrollY,
+      // Vision bbox is in screenshot (viewport) coordinates.
+      x: msg.bbox.x,
+      y: msg.bbox.y,
       width: msg.bbox.width,
       height: msg.bbox.height
     } as DOMRect

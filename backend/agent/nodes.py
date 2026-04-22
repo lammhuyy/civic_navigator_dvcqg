@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-import json
+from backend.agent.state import AgentState
 
 from backend.agent import prompts
-from backend.agent.state import ProcedureStep
+from backend.agent.state import Milestone
 from backend.services.openrouter import OpenRouterError, call_llm
 from backend.services.tavily import TavilyError, search_procedure_tutorial
 
@@ -26,12 +26,59 @@ async def parse_intent(user_text: str) -> tuple[str, str]:
             .strip()
         )
         data = json.loads(clean)
-        return str(data.get("intent") or "passport_renewal"), str(data.get("procedure_name_vi") or "Gia hạn hộ chiếu")
+        return str(data.get("intent") or "passport_registration"), str(data.get("procedure_name_vi") or "Làm hộ chiếu")
     except OpenRouterError:
         # Scaffold fallback.
-        return "passport_renewal", "Gia hạn hộ chiếu"
+        return "passport_registration", "Làm hộ chiếu"
     except Exception:  # noqa: BLE001
-        return "passport_renewal", "Gia hạn hộ chiếu"
+        return "passport_registration", "Làm hộ chiếu"
+
+
+def canned_milestones(intent_key: str) -> list[Milestone]:
+    if intent_key == "traffic_fine_payment":
+        # Milestones for "Nộp phạt vi phạm giao thông" (mostly internal).
+        titles = [
+            ("Mở mục Tra cứu vi phạm", "Mở trang tra cứu/tra cứu xử phạt vi phạm giao thông và đến màn hình nhập thông tin tra cứu.", "dichvucong.gov.vn", "inform"),
+            ("Tra cứu biên bản/quyết định", "Nhập thông tin tra cứu (theo hướng dẫn trên trang) và thực hiện tra cứu.", None, "handoff"),
+            ("Chọn hồ sơ cần nộp phạt", "Chọn đúng trường hợp vi phạm cần thanh toán/nộp phạt.", None, "confirm"),
+            ("Chọn phương thức thanh toán", "Chọn cổng/thẻ/ngân hàng và chuẩn bị thực hiện thanh toán.", None, "confirm"),
+            ("Thực hiện thanh toán", "Hoàn tất thao tác thanh toán trên cổng thanh toán.", None, "confirm"),
+            ("Xác nhận kết quả", "Quay lại trang kết quả và kiểm tra trạng thái đã thanh toán thành công.", None, "inform"),
+        ]
+    else:
+        # Milestones for "Đăng ký/làm hộ chiếu" (transit to bocongan).
+        titles = [
+            ("Mở thủ tục hộ chiếu", "Từ DVCQG, tìm và mở thủ tục cấp hộ chiếu phổ thông.", "dichvucong.gov.vn", "inform"),
+            ("Chuyển sang cổng Bộ Công an", "Đi tới trang dichvucong.bocongan.gov.vn cho thủ tục hộ chiếu.", "dichvucong.bocongan.gov.vn", "inform"),
+            ("Đăng nhập", "Đăng nhập tài khoản (nếu hệ thống yêu cầu).", None, "handoff"),
+            ("Điền tờ khai", "Điền thông tin tờ khai theo các mục trên biểu mẫu.", None, "handoff"),
+            ("Tải ảnh/đính kèm", "Tải lên ảnh/chứng từ nếu được yêu cầu.", None, "confirm"),
+            ("Nộp hồ sơ", "Kiểm tra lại và bấm nút Nộp hồ sơ/Gửi tờ khai.", None, "confirm"),
+            ("Theo dõi trạng thái", "Ghi nhận mã hồ sơ (nếu có) và kiểm tra trạng thái xử lý.", None, "inform"),
+        ]
+
+    total = len(titles)
+    milestones: list[Milestone] = []
+    for i, (title, goal, url_contains, tier) in enumerate(titles):
+        milestones.append(
+            {
+                "milestone_number": i + 1,
+                "total_milestones": total,
+                "title_vi": title,
+                "goal_vi": goal,
+                "expected_url_contains": url_contains,
+                "action_tier": tier,  # type: ignore[assignment]
+                "completed": False,
+            }
+        )
+    return milestones
+
+
+async def build_milestones(intent_key: str, procedure_name_vi: str, search_results_raw: str | None) -> list[Milestone]:
+    # MVP: Use canned milestones; optionally upgrade later with LLM+search.
+    _ = procedure_name_vi
+    _ = search_results_raw
+    return canned_milestones(intent_key)
 
 
 async def search_tutorials(procedure_name_vi: str) -> tuple[str | None, str | None]:
@@ -42,46 +89,35 @@ async def search_tutorials(procedure_name_vi: str) -> tuple[str | None, str | No
         return None, "Tôi không tìm được hướng dẫn cụ thể — tôi sẽ cố gắng dựa trên kiến thức sẵn có."
 
 
-def canned_passport_steps() -> list[ProcedureStep]:
-    # Minimal, safe steps for the base frame. Real steps come from LLM + search.
-    steps: list[ProcedureStep] = [
-        {
-            "step_number": 1,
-            "total_steps": 3,
-            "label_vi": "Mở trang thủ tục",
-            "expected_url_pattern": "dichvucong.gov.vn",
-            "action_tier": "inform",
-            "instruction_vi": "Bạn đang ở Cổng Dịch vụ công Quốc Gia. Bây giờ mình sẽ tìm mục thủ tục hộ chiếu.",
-            "field_name": None,
-            "is_personal_data": False,
-            "completed": False,
-        },
-        {
-            "step_number": 2,
-            "total_steps": 3,
-            "label_vi": "Đăng nhập",
-            "expected_url_pattern": "dang-nhap",
-            "action_tier": "handoff",
-            "instruction_vi": "Để tiếp tục, bạn cần đăng nhập vào Cổng Dịch vụ công Quốc Gia.",
-            "field_name": None,
-            "is_personal_data": True,
-            "completed": False,
-        },
-        {
-            "step_number": 3,
-            "total_steps": 3,
-            "label_vi": "Nộp hồ sơ",
-            "expected_url_pattern": "ho-so",
-            "action_tier": "confirm",
-            "instruction_vi": "Khi bạn đã vào đúng trang nộp hồ sơ, hãy bấm nút 'Tiếp theo' hoặc 'Nộp hồ sơ'. Nhấn 'Xong rồi' khi bạn đã thực hiện.",
-            "field_name": None,
-            "is_personal_data": False,
-            "completed": False,
-        },
-    ]
-    return steps
+# LangGraph-compatible node wrappers
+async def node_parse_intent(state: AgentState) -> dict:
+    user_text = ""
+    if state.get("conversation_history"):
+        user_text = str(state["conversation_history"][-1].get("content") or "")
+    intent_key, procedure_name_vi = await parse_intent(user_text)
+    return {
+        "user_intent": intent_key,
+        "procedure_name": procedure_name_vi,
+        "session_status": "searching",
+    }
 
 
-async def build_procedure_plan(_intent_key: str, _search_results_raw: str | None) -> list[ProcedureStep]:
-    # Scaffold: return canned steps for now.
-    return canned_passport_steps()
+async def node_search_tutorials(state: AgentState) -> dict:
+    procedure_name_vi = state.get("procedure_name") or "Gia hạn hộ chiếu"
+    raw, warning = await search_tutorials(procedure_name_vi)
+    return {
+        "search_results_raw": raw,
+        "error_message": warning,
+        "session_status": "planning",
+    }
+
+
+async def node_build_plan(state: AgentState) -> dict:
+    intent = state.get("user_intent") or "passport_renewal"
+    # Refactor direction: milestones are the primary unit of interactive guidance.
+    milestones = await build_milestones(intent, state.get("procedure_name") or "", state.get("search_results_raw"))
+    return {
+        "milestones": milestones,
+        "current_milestone_index": 0,
+        "session_status": "executing",
+    }

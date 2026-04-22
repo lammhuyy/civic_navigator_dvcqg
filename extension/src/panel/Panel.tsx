@@ -24,6 +24,16 @@ async function getViewportFromTab(tabId: number): Promise<{ width: number; heigh
   return result as any
 }
 
+async function getCaptureMetaFromTab(
+  tabId: number,
+): Promise<{ devicePixelRatio: number; viewportWidth: number; viewportHeight: number; url: string }> {
+  const [{ result }] = await chrome.scripting.executeScript({
+    target: { tabId },
+    func: () => ({ devicePixelRatio: window.devicePixelRatio, viewportWidth: window.innerWidth, viewportHeight: window.innerHeight, url: window.location.href })
+  })
+  return result as any
+}
+
 function stripDataUrlPrefix(dataUrl: string): string {
   const idx = dataUrl.indexOf("base64,")
   if (idx === -1) return dataUrl
@@ -73,12 +83,18 @@ export function Panel() {
   }, [])
 
   const activeAgentMsgIdRef = useRef<string | null>(null)
+  const sendJsonRef = useRef<(data: any) => void>(() => {})
 
   const onWsMessage = useCallback(async (msg: any) => {
     if (!msg?.type) return
 
     if (msg.type === "system_status") {
       setStatusText(msg.text)
+      return
+    }
+
+    if (msg.type === "connected") {
+      setStatusText("Sẵn sàng hỗ trợ")
       return
     }
 
@@ -89,20 +105,26 @@ export function Panel() {
 
     if (msg.type === "agent_token") {
       const token = String(msg.token ?? "")
+      const incomingId = typeof msg.message_id === "string" && msg.message_id ? msg.message_id : null
       setMessages((prev) => {
-        const id = activeAgentMsgIdRef.current
+        const id = incomingId ?? activeAgentMsgIdRef.current
         if (!id) {
           const newId = crypto.randomUUID()
           activeAgentMsgIdRef.current = newId
           return [...prev, { id: newId, role: "agent", text: token }]
         }
+
+        activeAgentMsgIdRef.current = id
+        const exists = prev.some((m) => m.id === id)
+        if (!exists) return [...prev, { id, role: "agent", text: token }]
         return prev.map((m) => (m.id === id ? { ...m, text: m.text + token } : m))
       })
       return
     }
 
     if (msg.type === "agent_message_end") {
-      activeAgentMsgIdRef.current = null
+      if (msg.message_id && activeAgentMsgIdRef.current === msg.message_id) activeAgentMsgIdRef.current = null
+      if (!msg.message_id) activeAgentMsgIdRef.current = null
       return
     }
 
@@ -123,6 +145,19 @@ export function Panel() {
       return
     }
 
+    if (msg.type === "procedure_complete") {
+      setProgress(null)
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: crypto.randomUUID(),
+          role: "system",
+          text: `✓ Hoàn thành: ${msg.procedure_name_vi}\n${msg.summary}`
+        }
+      ])
+      return
+    }
+
     if (msg.type === "inject_overlay" || msg.type === "clear_overlay") {
       const { tabId } = await getActiveTabIdAndUrl()
       if (tabId) chrome.tabs.sendMessage(tabId, msg)
@@ -131,35 +166,81 @@ export function Panel() {
 
     if (msg.type === "request_screenshot") {
       // Privacy constraint P2: do not capture while in login handoff.
-      if (loginHandoff) return
+      if (loginHandoff || dataHandoff.active) return
 
-      const { tabId } = await getActiveTabIdAndUrl()
+      const { tabId, url } = await getActiveTabIdAndUrl()
       if (!tabId) return
 
-      const viewport = await getViewportFromTab(tabId)
-      const dataUrl = await chrome.tabs.captureVisibleTab(undefined, { format: "png" })
-      const resized = await maybeResizePngDataUrl(dataUrl)
-      const payload = {
-        type: "screenshot",
-        data: stripDataUrlPrefix(resized),
-        width: viewport.width,
-        height: viewport.height,
-        url: viewport.url,
-        timestamp: Date.now()
+      // Apply temporary redaction overlays before capturing.
+      let viewport: { width: number; height: number; url: string } | null = null
+      let captureMeta: { devicePixelRatio: number; viewportWidth: number; viewportHeight: number; url: string } | null = null
+      try {
+        try {
+          chrome.tabs.sendMessage(tabId, { type: "prepare_screenshot" })
+        } catch {
+          // ignore
+        }
+
+        try {
+          viewport = await getViewportFromTab(tabId)
+        } catch {
+          viewport = null
+        }
+
+        try {
+          captureMeta = await getCaptureMetaFromTab(tabId)
+        } catch {
+          captureMeta = null
+        }
+
+        await new Promise((r) => setTimeout(r, 50))
+
+        const dataUrl = await chrome.tabs.captureVisibleTab(undefined, { format: "png" })
+        const resized = await maybeResizePngDataUrl(dataUrl)
+
+        const imgDims = await new Promise<{ w: number; h: number }>((resolve, reject) => {
+          const img = new Image()
+          img.onload = () => resolve({ w: img.naturalWidth || img.width, h: img.naturalHeight || img.height })
+          img.onerror = reject
+          img.src = resized
+        })
+        sendJsonRef.current({
+          type: "screenshot",
+          data: stripDataUrlPrefix(resized),
+          width: viewport?.width ?? 0,
+          height: viewport?.height ?? 0,
+          image_width: imgDims.w,
+          image_height: imgDims.h,
+          device_pixel_ratio: captureMeta?.devicePixelRatio,
+          url: viewport?.url ?? url,
+          timestamp: Date.now()
+        })
+      } catch {
+        // Never stall the agent if capture fails (permissions, navigation, etc.).
+        setStatusText("Không chụp được màn hình (chế độ dự phòng)")
+        sendJsonRef.current({ type: "screenshot", data: "", width: 0, height: 0, image_width: null, image_height: null, device_pixel_ratio: null, url, timestamp: Date.now() })
+      } finally {
+        try {
+          chrome.tabs.sendMessage(tabId, { type: "cleanup_screenshot" })
+        } catch {
+          // ignore
+        }
       }
-      sendJson(payload)
       return
     }
-  }, [loginHandoff])
+  }, [loginHandoff, dataHandoff.active])
 
   const { status: wsStatus, sendJson } = useWebSocket({
     url: wsUrl(sessionId),
     onMessage: onWsMessage,
     onOpen: async () => {
       const { url } = await getActiveTabIdAndUrl()
-      sendJson({ type: "session_init", session_id: sessionId, current_url: url })
+      sendJsonRef.current({ type: "session_init", session_id: sessionId, current_url: url })
     }
   })
+
+  // Avoid TDZ issues: message handlers call through this ref.
+  sendJsonRef.current = sendJson
 
   useEffect(() => {
     const handler = (msg: any) => {
@@ -178,11 +259,17 @@ export function Panel() {
     if (!text) return
     setMessages((prev) => [...prev, { id: crypto.randomUUID(), role: "user", text }])
     setDraft("")
-    sendJson({ type: "user_message", text })
+    // Defensive: avoid appending any future agent tokens to a prior message.
+    activeAgentMsgIdRef.current = null
+    sendJsonRef.current({ type: "user_message", text })
   }
 
   const onDone = () => {
-    sendJson({ type: "user_done" })
+    sendJsonRef.current({ type: "user_done" })
+  }
+
+  const onCantFind = () => {
+    sendJsonRef.current({ type: "user_cant_find" })
   }
 
   return (
@@ -212,13 +299,21 @@ export function Panel() {
             Gửi
           </button>
         </div>
-        {progress?.tier === "confirm" && !loginHandoff && !dataHandoff.active ? (
-          <button
-            className="mt-2 w-full rounded-md border border-emerald-600 px-4 py-2 text-sm font-semibold text-emerald-700"
-            onClick={onDone}
-          >
-            Xong rồi
-          </button>
+        {progress && !loginHandoff && !dataHandoff.active ? (
+          <div className="mt-2 flex gap-2">
+            <button
+              className="flex-1 rounded-md border border-emerald-600 px-4 py-2 text-sm font-semibold text-emerald-700"
+              onClick={onDone}
+            >
+              Tiếp tục
+            </button>
+            <button
+              className="flex-1 rounded-md border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-700"
+              onClick={onCantFind}
+            >
+              Không thấy
+            </button>
+          </div>
         ) : null}
       </div>
 

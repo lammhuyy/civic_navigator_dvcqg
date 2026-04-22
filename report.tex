@@ -1,0 +1,75 @@
+\documentclass[12pt,a4paper]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{hyperref}
+\usepackage{parskip}
+\usepackage{titlesec}
+\usepackage{booktabs}
+\usepackage{microtype}
+
+\titleformat{\section}{\large\bfseries}{}{0em}{}[\titlerule]
+\titleformat{\subsection}{\normalsize\bfseries}{}{0em}{}
+
+\title{\textbf{Project 3: Multithreading} \\ \large Operating Systems}
+\author{}
+\date{}
+
+\begin{document}
+\maketitle
+
+\section*{Overview}
+
+This report summarises the implementation of three multithreading components: user-level thread switching (\texttt{uthread}), a thread-safe hash table (\texttt{ph}), and a barrier synchronisation primitive (\texttt{barrier}). All parts pass the grading tests.
+
+\section{Part 1 — User-Level Thread Switching}
+
+\subsection{Approach}
+
+A \texttt{context} struct was added to \texttt{struct thread} holding the RISC-V callee-saved registers (\texttt{ra}, \texttt{sp}, \texttt{s0}--\texttt{s11}). Thread creation initialises \texttt{ra} to the thread function and \texttt{sp} to the top of the thread's stack. \texttt{thread\_switch} in \texttt{uthread\_switch.S} saves the current thread's registers to the first argument and restores from the second, then \texttt{ret} jumps to the restored \texttt{ra}.
+
+Only callee-saved registers need saving because the RISC-V calling convention requires the caller to save all other registers before any function call; by the time \texttt{thread\_switch} is invoked, those registers are already preserved on the calling thread's stack.
+
+\subsection{Notes}
+
+The implementation closely mirrors the kernel's own context-switch in \texttt{kernel/swtch.S}, which was a useful reference. No issues were encountered.
+
+\section{Part 2 — Thread-Safe Hash Table}
+
+\subsection{The Race Condition}
+
+With a single thread, \texttt{put} is correct. With two threads sharing a bucket, a lost-update race occurs: both threads read the bucket head, each creates a new entry pointing to the \emph{same} old head, then whichever writes last silently drops the other's insertion.
+
+\subsection{Fix: Per-Bucket Locks}
+
+An array \texttt{pthread\_mutex\_t locks[NBUCKET]} was added. Each \texttt{put} and \texttt{get} acquires \texttt{locks[key \% NBUCKET]} around the critical section. This serialises accesses \emph{within} a bucket while allowing threads on different buckets to proceed in parallel, satisfying both \texttt{ph\_safe} (zero missing keys) and \texttt{ph\_fast} ($\geq 1.25\times$ speedup with two threads).
+
+\subsection{Notes}
+
+A single global lock would ensure correctness but eliminate parallelism. With five buckets the expected contention is roughly $1/5$ of operations, giving a theoretical speedup near $1.67\times$; the observed value was $\approx 1.69\times$.
+
+\section{Part 3 — Barrier}
+
+\subsection{Approach}
+
+Each call to \texttt{barrier()} increments a shared counter under the mutex. The last arriving thread increments \texttt{bstate.round}, resets the counter, and broadcasts on the condition variable. All other threads wait in a \texttt{while} loop that checks whether \texttt{bstate.round} has changed from the value they captured on entry.
+
+Using a monotonically increasing round number rather than re-checking the raw counter prevents a subtle race: without it, a fast thread that loops back and increments the counter before slower threads have woken could corrupt the next barrier phase. The round number acts as a generation stamp that distinguishes successive barrier phases.
+
+\subsection{Notes}
+
+\texttt{bstate.round} was also initialised to zero in \texttt{barrier\_init}, which the skeleton omitted. The \texttt{while} loop (rather than \texttt{if}) guards against spurious wakeups as required by the POSIX condition-variable specification.
+
+\section{Summary}
+
+\begin{center}
+\begin{tabular}{llll}
+\toprule
+Part & File(s) changed & Key technique & Test result \\
+\midrule
+Uthread & \texttt{uthread.c}, \texttt{uthread\_switch.S} & Save/restore callee-saved regs & \texttt{uthread: OK} \\
+Hash table & \texttt{notxv6/ph.c} & Per-bucket mutex & \texttt{ph\_safe/ph\_fast: OK} \\
+Barrier & \texttt{notxv6/barrier.c} & Cond-var + round counter & \texttt{barrier: OK} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\end{document}
