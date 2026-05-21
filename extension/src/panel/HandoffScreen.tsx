@@ -6,8 +6,10 @@ export function HandoffScreen({ variant }: { variant: "login" | "data" }) {
       : "M9 12h6m-6 4h6m2 5H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5.586a1 1 0 0 1 .707.293l5.414 5.414a1 1 0 0 1 .293.707V19a2 2 0 0 1-2 2z";
   const desc =
     variant === "login"
-      ? "Bạn hãy tự đăng nhập. Trợ lý sẽ tạm dừng để đảm bảo riêng tư."
+      ? "Bạn vui lòng tự đăng nhập trên trang web. Trợ lý sẽ tạm dừng để đảm bảo riêng tư."
       : "Bạn hãy tự điền thông tin cá nhân. Trợ lý sẽ không chụp màn hình trong bước này.";
+
+  const buttonLabel = variant === "login" ? "Tôi đã đăng nhập" : "Xong rồi";
 
   return (
     <div className="absolute inset-0 bg-white/80 backdrop-blur-sm flex items-center justify-center p-6">
@@ -28,6 +30,16 @@ export function HandoffScreen({ variant }: { variant: "login" | "data" }) {
         </div>
         <div className="text-sm font-semibold text-slate-800">{title}</div>
         <div className="text-xs text-slate-500 mt-1.5 leading-relaxed">{desc}</div>
+        <button
+          type="button"
+          className="mt-4 w-full rounded-xl bg-emerald-500 hover:bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition-colors"
+          onClick={() => {
+            const event = new CustomEvent("handoff_done", { detail: { variant } });
+            window.dispatchEvent(event);
+          }}
+        >
+          {buttonLabel}
+        </button>
       </div>
     </div>
   );

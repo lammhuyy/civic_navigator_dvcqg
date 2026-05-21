@@ -18,5 +18,8 @@
       "js": ["content/content.js"],
       "run_at": "document_idle"
     }
-  ]
+  ],
+  "action": {
+    "default_title": "Mở Civic Navigator"
+  }
 }

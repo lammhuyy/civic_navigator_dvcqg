@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc -p tsconfig.json && vite build",
+    "build": "tsc -p tsconfig.json && vite build && cp manifest.json dist/",
     "lint": "eslint .",
     "preview": "vite preview"
   },
